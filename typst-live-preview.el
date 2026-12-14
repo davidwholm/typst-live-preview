@@ -657,13 +657,21 @@ which `typst-live-preview--read-svg' measures and removes."
           background: none, foreground: none)
 #set text(size: %spt, fill: rgb(%S),
           top-edge: \"bounds\", bottom-edge: \"bounds\")
+#let tlp-mark = rect(width: 0.5pt, height: 0.5pt, stroke: none, fill: rgb(%S))
 #let tlp-frag(i, bg, width, n, pad, body) = page(
     fill: bg, width: width, margin: (x: 0pt, y: pad), context {
-  let above = measure({ set text(bottom-edge: \"baseline\"); body })
   if n != none { counter(math.equation).update(n - 1) }
-  place(top + left, dy: above.height,
-        rect(width: 0.5pt, height: 0.5pt, stroke: none, fill: rgb(%S)))
-  body
+  if body.func() == math.equation {
+    // In the equation, a box of no size sits on its baseline.
+    math.equation(block: body.block,
+                  box(width: 0pt, height: 0pt, place(top + left, tlp-mark))
+                    + body.body)
+  } else {
+    // Text edges set to the baseline give the height above it.
+    let above = measure({ set text(bottom-edge: \"baseline\"); body })
+    place(top + left, dy: above.height, tlp-mark)
+    body
+  }
 })
 "
           font-size typst-live-preview--fg-standin
@@ -769,7 +777,7 @@ Other preview overlays overlapping the region are deleted."
              (not (eq (overlay-get ov 'typst-live-preview-state) 'modified)))
     (overlay-put ov 'typst-live-preview-state 'modified)
     (overlay-put ov 'face nil)
-    (overlay-put ov 'display nil)))
+    (typst-live-preview--set-display ov nil)))
 
 (defun typst-live-preview--insert-front-handler (ov after-p _beg end &optional _len)
   "Keep OV in step with text inserted at its front.
@@ -813,6 +821,17 @@ the default face."
       (list face 'default))
      (t 'default))))
 
+(defun typst-live-preview--set-display (ov image)
+  "Make OV show IMAGE, or its text if IMAGE is nil.
+When the text of OV ends with a newline, as a whole block may, the
+newline is shown after the image in the default face, so that the
+face of the text, such as a block background, does not extend past
+the image."
+  (overlay-put ov 'display image)
+  (overlay-put ov 'after-string
+               (and image (eq (char-before (overlay-end ov)) ?\n)
+                    (propertize "\n" 'face 'default))))
+
 (defun typst-live-preview--update-overlay (ov path-info)
   "Make OV show the image described by PATH-INFO, (PATH . INFO).
 INFO is a plist with :height and :depth (in em) and :errors."
@@ -840,7 +859,7 @@ INFO is a plist with :height and :depth (in em) and :errors."
                                '(left-fringe exclamation-mark error)))
       (overlay-put ov 'help-echo errors))
     (unless (overlay-get ov 'typst-live-preview-view-text)
-      (overlay-put ov 'display image)
+      (typst-live-preview--set-display ov image)
       (overlay-put ov 'face (overlay-get ov 'typst-live-preview-hidden-face)))
     (run-hook-with-args 'typst-live-preview-overlay-update-functions ov)))
 
@@ -1315,12 +1334,17 @@ and :depth in em; :depth is nil if the marker is missing."
         (setq width (string-to-number (match-string 1))
               height (string-to-number (match-string 2))))
       (goto-char (point-min))
+      ;; The marker is a path with a translation of its own, or the
+      ;; only child of a translated group.
       (when (re-search-forward
              (concat "<path fill=\"" typst-live-preview--marker-color
                      "\"[^>]*?transform=\"translate([-0-9.e]+ \\([-0-9.e]+\\))\""
-                     "[^>]*/>")
+                     "[^>]*/>"
+                     "\\|<g transform=\"translate([-0-9.e]+ \\([-0-9.e]+\\))\">\\s-*"
+                     "<path fill=\"" typst-live-preview--marker-color
+                     "\"[^>]*/>\\s-*</g>")
              nil t)
-        (setq baseline (string-to-number (match-string 1)))
+        (setq baseline (string-to-number (or (match-string 1) (match-string 2))))
         (replace-match "" t t))
       (goto-char (point-min))
       (while (search-forward typst-live-preview--fg-standin nil t)
@@ -1393,7 +1417,7 @@ a bare overlay is kept so the fragment is still tracked."
                (not (typst-live-preview--stale-live-p info ov)))
       (with-current-buffer (plist-get info :buffer)
         (typst-live-preview--indicate-processing ov nil)
-        (overlay-put ov 'display nil)
+        (typst-live-preview--set-display ov nil)
         (overlay-put ov 'face nil)
         (if (overlay-get ov 'typst-live-preview-view-text)
             ;; Being edited: keep the last good image for the live
@@ -1772,7 +1796,10 @@ Watchers left without users are stopped."
 (defun typst-live-preview--move-into (ov)
   "Adjust point when moving into the multi-line overlay OV from below."
   (when (> (marker-position typst-live-preview--marker) (line-end-position))
+    ;; Onto the last line of OV, which may end with its newline.
     (goto-char (overlay-end ov))
+    (when (and (eq (char-before) ?\n) (> (point) (overlay-start ov)))
+      (backward-char))
     (goto-char (max (line-beginning-position) (overlay-start ov)))))
 
 (defun typst-live-preview--handle-pre-cursor ()
@@ -1817,7 +1844,7 @@ See `typst-live-preview-mode-ignored-commands' and
   "Hide the image of the preview at point and show its source."
   (when-let* ((ov (typst-live-preview--overlay-at (point)))
               ((not (typst-live-preview--ignored-command-p this-command))))
-    (overlay-put ov 'display nil)
+    (typst-live-preview--set-display ov nil)
     (overlay-put ov 'typst-live-preview-view-text t)
     (when-let* ((face (overlay-get ov 'face)))
       (overlay-put ov 'typst-live-preview-hidden-face face)
@@ -1833,7 +1860,7 @@ source text it would hide the fontification, as after an error."
   (let ((image (overlay-get ov 'typst-live-preview-image)))
     (overlay-put ov 'face (and image
                                (overlay-get ov 'typst-live-preview-hidden-face)))
-    (overlay-put ov 'display image)))
+    (typst-live-preview--set-display ov image)))
 
 (defun typst-live-preview--close-previous-overlay ()
   "Show the image of the preview at the position point came from.
