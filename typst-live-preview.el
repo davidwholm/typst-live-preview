@@ -828,19 +828,32 @@ newline is shown after the image in the default face, so that the
 face of the text, such as a block background, does not extend past
 the image."
   (overlay-put ov 'display image)
-  (overlay-put ov 'after-string
-               (and image (eq (char-before (overlay-end ov)) ?\n)
-                    (propertize "\n" 'face 'default))))
+  (overlay-put ov 'after-string (typst-live-preview--newline-after ov)))
+
+(defun typst-live-preview--newline-after (ov)
+  "Return the `after-string' of OV while it shows its image, or nil.
+That is a newline in the default face if the text of OV ends with
+one, see `typst-live-preview--set-display'."
+  (and (overlay-get ov 'display)
+       (eq (char-before (overlay-end ov)) ?\n)
+       (propertize "\n" 'face 'default 'typst-live-preview-newline t)))
+
+(defun typst-live-preview--live-shown-p (ov)
+  "Return non-nil if OV shows its live preview in an `after-string'."
+  (when-let* ((after (overlay-get ov 'after-string)))
+    (not (get-text-property 0 'typst-live-preview-newline after))))
 
 (defun typst-live-preview--update-overlay (ov path-info)
   "Make OV show the image described by PATH-INFO, (PATH . INFO).
-INFO is a plist with :height and :depth (in em) and :errors."
+INFO is a plist with :height and :depth (in em), :errors, and :empty
+for a page that draws nothing, which gets no image."
   (let* ((zoom (or (plist-get typst-live-preview-appearance-options :zoom) 1.0))
          (path (car path-info))
          (height (plist-get (cdr path-info) :height))
          (depth (plist-get (cdr path-info) :depth))
          (errors (plist-get (cdr path-info) :errors))
          (image (and path
+                     (not (plist-get (cdr path-info) :empty))
                      (list 'image :type 'svg :file path
                            :height (and height (cons (* height zoom) 'em))
                            :ascent (if (and depth height (> height 0))
@@ -1322,7 +1335,8 @@ Errors in other files get LINE nil."
 Return (SVG . INFO).  SVG is the page source without its baseline
 marker, with the foreground stand-in color replaced by
 \"currentColor\".  INFO is a plist with :type, and :width, :height
-and :depth in em; :depth is nil if the marker is missing."
+and :depth in em; :depth is nil if the marker is missing.  :empty
+is non-nil if the page draws nothing."
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8)
           (file-name-handler-alist nil))
@@ -1351,6 +1365,12 @@ and :depth in em; :depth is nil if the marker is missing."
         (replace-match "currentColor" t t))
       (cons (buffer-string)
             (list :type 'svg
+                  ;; A page that draws nothing, such as one of only
+                  ;; statements, has no image.
+                  :empty (progn (goto-char (point-min))
+                                (not (re-search-forward
+                                      "<\\(?:g\\|path\\|use\\|image\\|rect\\|text\\)\\_>"
+                                      nil t)))
                   :width (and width (/ width font-size))
                   :height (and height (/ height font-size))
                   :depth (and height baseline
@@ -2132,7 +2152,7 @@ Edits can turn display math into inline math and back."
               (image (overlay-get ov 'typst-live-preview-image))
               ((typst-live-preview--live-enabled-p ov)))
     (when (and (eq typst-live-preview-mode-display-type 'buffer)
-               (not (overlay-get ov 'after-string)))
+               (not (typst-live-preview--live-shown-p ov)))
       (typst-live-preview--live-reset-docstring ov)
       (overlay-put ov 'typst-live-preview-view-text t))
     (typst-live-preview--live-update-props image t)
@@ -2143,16 +2163,16 @@ Edits can turn display math into inline math and back."
   "Show the new image of OV in its live preview, if OV is being edited."
   (when (and (eq ov (typst-live-preview--overlay-at (point)))
              (overlay-get ov 'typst-live-preview-view-text))
-    (if (or (overlay-get ov 'after-string)
+    (if (or (typst-live-preview--live-shown-p ov)
             (eq typst-live-preview-mode-display-type 'eldoc))
         (when-let* ((image (overlay-get ov 'typst-live-preview-image)))
-          (if (and (overlay-get ov 'after-string)
+          (if (and (typst-live-preview--live-shown-p ov)
                    (typst-live-preview--live-docstring-stale-p ov))
               (progn
                 (typst-live-preview--live-reset-docstring ov)
                 (typst-live-preview--live-update-props image t))
             (typst-live-preview--live-update-props image))
-          (when (overlay-get ov 'after-string)
+          (when (typst-live-preview--live-shown-p ov)
             ;; Set it again so redisplay notices the new image.
             (overlay-put ov 'after-string typst-live-preview--live-docstring)))
       (typst-live-preview--live-setup-overlay ov))))
@@ -2160,7 +2180,7 @@ Edits can turn display math into inline math and back."
 (defun typst-live-preview--live-clearout-overlay (ov)
   "Stop showing the live preview of OV, keeping its final image.
 The final image moves from the live cache to the main cache."
-  (overlay-put ov 'after-string nil)
+  (overlay-put ov 'after-string (typst-live-preview--newline-after ov))
   (when-let* ((key (overlay-get ov 'typst-live-preview-key))
               (path-info (typst-live-preview--promote key)))
     ;; A modified fragment is about to be regenerated, which finds the
@@ -2301,7 +2321,7 @@ This works with `typst-live-preview-mode', should it be on."
       (message "Typst preview removed"))
      (t
       (overlay-put ov 'typst-live-preview-view-text t)
-      (unless (overlay-get ov 'after-string)
+      (unless (typst-live-preview--live-shown-p ov)
         (typst-live-preview--show-image ov))))))
 
 (defun typst-live-preview--preview-region (beg end)

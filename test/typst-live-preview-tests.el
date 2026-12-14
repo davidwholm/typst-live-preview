@@ -256,7 +256,37 @@ Some text and $x$.
             (should (eq (plist-get info :type) 'svg))
             (should (< (abs (- (plist-get info :width) 2.0)) 1e-9))
             (should (< (abs (- (plist-get info :height) 1.0)) 1e-9))
+            (should (< (abs (- (plist-get info :depth) 0.2)) 1e-9))
+            (should-not (plist-get info :empty))))
+      (delete-file file))))
+
+(ert-deftest typst-live-preview-read-svg-group-marker ()
+  "The marker may be the only child of a translated group, as in math."
+  (let ((file (make-temp-file "tlp-svg-" nil ".svg")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "<svg viewBox=\"0 0 22 11\" width=\"22pt\" height=\"11pt\">"
+                    "<g transform=\"translate(3 8.8)\">\n"
+                    "<path fill=\"#000002\" fill-rule=\"nonzero\" d=\"M 0 0v 0.5h 0.5v -0.5Z \"/>\n"
+                    "</g><g><use fill=\"#000001\"/></g></svg>"))
+          (pcase-let ((`(,svg . ,info) (typst-live-preview--read-svg file 11.0)))
+            (should-not (string-match-p "#000002" svg))
             (should (< (abs (- (plist-get info :depth) 0.2)) 1e-9))))
+      (delete-file file))))
+
+(ert-deftest typst-live-preview-read-svg-empty ()
+  "A page that draws nothing, but its marker, is empty."
+  (let ((file (make-temp-file "tlp-svg-" nil ".svg")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "<svg viewBox=\"0 0 0 11\" width=\"0pt\" height=\"11pt\">"
+                    "<path fill=\"#000002\" fill-rule=\"nonzero\""
+                    " transform=\"translate(0 8.8)\" d=\"M 0 0v 0.5h 0.5v -0.5Z \"/>"
+                    "</svg>"))
+          (should (plist-get (cdr (typst-live-preview--read-svg file 11.0))
+                             :empty)))
       (delete-file file))))
 
 (ert-deftest typst-live-preview-parse-errors ()
