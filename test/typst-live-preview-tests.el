@@ -624,6 +624,38 @@ Some text and $x$.
         (run-hooks 'post-command-hook))
       (typst-live-preview-mode -1))))
 
+(ert-deftest typst-live-preview-whole-line-preview ()
+  "A preview whose text ends with a newline keeps it, and its prefix."
+  (with-temp-buffer
+    (insert "a\n#rect()\nb $y$\n")
+    (let ((ov (make-overlay 3 11))
+          (inline (make-overlay 13 16))
+          (image '(image :type svg :data "<svg/>")))
+      (setq-local typst-live-preview-block-line-prefix (lambda (_) ""))
+      (typst-live-preview--set-display ov image)
+      (should (equal (overlay-get ov 'line-prefix) ""))
+      (should (equal (overlay-get ov 'wrap-prefix) ""))
+      (should (equal (overlay-get ov 'after-string) "\n"))
+      (should-not (typst-live-preview--live-shown-p ov))
+      ;; The live image goes on the line after the block, then a newline.
+      (should (equal (substring-no-properties
+                      (typst-live-preview--live-template ov))
+                     "\u200b \n"))
+      (typst-live-preview--set-display ov nil)
+      (should-not (overlay-get ov 'line-prefix))
+      (should-not (overlay-get ov 'after-string))
+      ;; Without the newline, the live image goes below the block.
+      (move-overlay ov 3 10)
+      (should (equal (substring-no-properties
+                      (typst-live-preview--live-template ov))
+                     "\n\u200b "))
+      (typst-live-preview--set-display ov image)
+      (should-not (overlay-get ov 'line-prefix))
+      ;; Inline math has it on its line.
+      (should (equal (substring-no-properties
+                      (typst-live-preview--live-template inline))
+                     " ")))))
+
 (ert-deftest typst-live-preview-retyped-dollar-restores-previews ()
   ;; Deleting a closing "$" makes the fragment swallow the next one;
   ;; retyping it brings back both previews.

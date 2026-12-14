@@ -251,6 +251,13 @@ Each function is called with the overlay."
 Each function is called with the overlay."
   :type 'hook)
 
+(defface typst-live-preview-live-face
+  '((((background dark)) :inherit default :box (:color "gray40"))
+    (t :inherit default :box (:color "gray70")))
+  "Face of the live preview image shown while editing.
+Its foreground colors the image, and its box frames it."
+  :group 'typst-live-preview)
+
 (defface typst-live-preview-processing-face '((t :inherit shadow))
   "Face for fragments whose preview is being generated.")
 
@@ -821,6 +828,14 @@ the default face."
       (list face 'default))
      (t 'default))))
 
+(defvar-local typst-live-preview-block-line-prefix nil
+  "Line prefix of the image of a preview of whole lines, or nil.
+When the text of a preview ends with a newline, as a whole block
+from a front end does, its image gets this `line-prefix' and
+`wrap-prefix' instead of those of the text it hides.  Nil keeps
+those of the text.  A function is called with the overlay and
+returns the prefix.")
+
 (defun typst-live-preview--set-display (ov image)
   "Make OV show IMAGE, or its text if IMAGE is nil.
 When the text of OV ends with a newline, as a whole block may, the
@@ -828,7 +843,14 @@ newline is shown after the image in the default face, so that the
 face of the text, such as a block background, does not extend past
 the image."
   (overlay-put ov 'display image)
-  (overlay-put ov 'after-string (typst-live-preview--newline-after ov)))
+  (overlay-put ov 'after-string (typst-live-preview--newline-after ov))
+  (let ((prefix (and image
+                     (eq (char-before (overlay-end ov)) ?\n)
+                     (if (functionp typst-live-preview-block-line-prefix)
+                         (funcall typst-live-preview-block-line-prefix ov)
+                       typst-live-preview-block-line-prefix))))
+    (overlay-put ov 'line-prefix prefix)
+    (overlay-put ov 'wrap-prefix prefix)))
 
 (defun typst-live-preview--newline-after (ov)
   "Return the `after-string' of OV while it shows its image, or nil.
@@ -2054,7 +2076,9 @@ with Eldoc, which must be on in the buffer."
 It is set buffer-locally from the average time of recent renders.")
 
 (defvar-local typst-live-preview--live-docstring " "
-  "String whose last character displays the live preview image.")
+  "String one of whose characters displays the live preview image.
+That character has a non-nil `typst-live-preview-slot' property, see
+`typst-live-preview--live-template'.")
 
 (defvar-local typst-live-preview--live-generator nil
   "Debounced and throttled live preview regenerator of this buffer.")
@@ -2126,25 +2150,36 @@ This is meant for `after-change-functions'."
 
 (defun typst-live-preview--live-update-props (image &optional box)
   "Make the live docstring display IMAGE, with a box when BOX."
-  (let ((l (length typst-live-preview--live-docstring)))
-    (put-text-property (1- l) l 'display image
-                       typst-live-preview--live-docstring)
+  (let* ((str typst-live-preview--live-docstring)
+         (i (or (text-property-any 0 (length str) 'typst-live-preview-slot t str)
+                (1- (length str)))))
+    (put-text-property i (1+ i) 'display image str)
     (when box
-      (put-text-property (1- l) l 'face '(:box t)
-                         typst-live-preview--live-docstring))))
+      (put-text-property i (1+ i) 'face 'typst-live-preview-live-face str))))
+
+(defun typst-live-preview--live-template (ov)
+  "Return the text of the live docstring for OV, without its image.
+The image follows OV on its line, or for a block goes on a line of
+its own below it: after its last line if the text of OV ends with a
+newline, as a whole block from a front end does.  The zero-width
+space makes the box around a block image render correctly (as in
+Org)."
+  (let ((slot (propertize " " 'typst-live-preview-slot t)))
+    (cond
+     ((not (typst-live-preview--block-p ov)) slot)
+     ((eq (char-before (overlay-end ov)) ?\n) (concat "\u200b" slot "\n"))
+     (t (concat "\n\u200b" slot)))))
 
 (defun typst-live-preview--live-reset-docstring (ov)
-  "Make a fresh live docstring for OV, placed below it if it is a block.
-The zero-width space makes the box around a block image render
-correctly (as in Org)."
+  "Make a fresh live docstring for OV, see `typst-live-preview--live-template'."
   (setq typst-live-preview--live-docstring
-        (concat (and (typst-live-preview--block-p ov) "\n​") " ")))
+        (typst-live-preview--live-template ov)))
 
 (defun typst-live-preview--live-docstring-stale-p (ov)
   "Return non-nil if the live docstring is placed wrongly for OV.
 Edits can turn display math into inline math and back."
-  (not (eq (and (typst-live-preview--block-p ov) t)
-           (string-prefix-p "\n" typst-live-preview--live-docstring))))
+  (not (string= (substring-no-properties typst-live-preview--live-docstring)
+                (typst-live-preview--live-template ov))))
 
 (defun typst-live-preview--live-setup-overlay (&optional ov)
   "Start showing the live preview of OV, by default the overlay at point."
