@@ -9,7 +9,7 @@
 ;;   (load "typst-live-preview-tests.el")
 ;;   (ert "^typst-live-preview-")
 ;;
-;; or in batch from the top directory of typst-ts-mode, with the grammar
+;; or in batch from the top directory of typst-live-preview, with the grammar
 ;; on `treesit-extra-load-path':
 ;;
 ;;   emacs -Q --batch -L . \
@@ -19,9 +19,12 @@
 
 (require 'ert)
 (require 'typst-live-preview)
-(require 'typst-ts-mode nil t)
 
 ;;;; Helpers
+
+(define-derived-mode tlp-test-mode prog-mode "Typst-Test"
+  "A minimal Typst mode: a Typst parser over the whole buffer."
+  (treesit-parser-create 'typst))
 
 (defun tlp-test--grammar-p ()
   "Return non-nil if the Typst grammar is available."
@@ -30,8 +33,7 @@
 (defun tlp-test--typst-p ()
   "Return non-nil if previews can be rendered."
   (and (tlp-test--grammar-p)
-       (executable-find typst-live-preview-executable)
-       (fboundp 'typst-ts-mode)))
+       (executable-find typst-live-preview-executable)))
 
 (defmacro tlp-test--with-parse (text &rest body)
   "Evaluate BODY in a temporary buffer holding TEXT, parsed as Typst."
@@ -45,7 +47,7 @@
        ,@body)))
 
 (defmacro tlp-test--with-file (files text &rest body)
-  "Evaluate BODY in a `typst-ts-mode' buffer for a file holding TEXT.
+  "Evaluate BODY in a `tlp-test-mode' buffer for a file holding TEXT.
 The file lives in a fresh temporary directory, which is the project
 root and also holds FILES, an alist (NAME . CONTENTS).  Images are
 cached in a temporary persistent cache, and the session cache table
@@ -59,7 +61,7 @@ is empty."
             (typst-live-preview--expired-p t)
             (typst-live-preview-root-function (lambda () dir))
             (create-lockfiles nil)
-            (typst-ts-mode-hook nil))
+            (typst-live-preview-edit-major-mode #'tlp-test-mode))
        (pcase-dolist (`(,name . ,contents) ,files)
          (let ((file (expand-file-name name dir)))
            (make-directory (file-name-directory file) t)
@@ -69,7 +71,7 @@ is empty."
              (insert ,text)
              (setq buffer-file-name (expand-file-name "test.typ" dir)
                    default-directory dir)
-             (typst-ts-mode)
+             (tlp-test-mode)
              (set-buffer-modified-p nil)
              (goto-char (point-min))
              (unwind-protect
@@ -443,8 +445,8 @@ Some text and $x$.
 (ert-deftest typst-live-preview-render-main-file ()
   (tlp-test--with-file '(("main.typ" . "#let half = $1/2$\n"))
       "Use $half$.\n"
-    (skip-unless (boundp 'typst-main-file))
-    (setq-local typst-main-file "main.typ")
+    (setq-local typst-live-preview-main-file-function
+                (lambda () (expand-file-name "main.typ")))
     (tlp-test--render-all)
     (let ((ov (car (tlp-test--overlays))))
       (should (overlay-get ov 'display))

@@ -1,4 +1,4 @@
-;;; typst-live-preview.el --- Inline math previews for typst-ts-mode -*- lexical-binding: t; -*-
+;;; typst-live-preview.el --- Inline previews of Typst math and figures -*- lexical-binding: t; -*-
 
 ;; Author: David Holmqvist
 ;; Keywords: typst, tex, tools
@@ -8,15 +8,20 @@
 
 ;;; Commentary:
 ;;
-;; Inline SVG previews of Typst math in `typst-ts-mode' buffers, modelled
-;; closely on Org 10's `org-latex-preview'.
+;; Inline SVG previews of Typst math and figures, modelled closely on
+;; Org 10's `org-latex-preview'.  Any major mode that runs a Typst
+;; tree-sitter parser over its buffer, such as `typst-ts-mode', works
+;; as is; other modes can hold Typst in parts of their buffers through
+;; a front end (see "Front ends" below), as `org-typst-preview' does
+;; for Org.
 ;;
 ;; Fragments are found with tree-sitter (`math' nodes, and calls of
 ;; `typst-live-preview-code-functions' such as "#figure(...)"),
 ;; compiled in a single batch with the Typst CLI (one page per
 ;; fragment), and the resulting SVGs are placed over the source text
 ;; with overlays.  The preamble comes from the buffer and its main
-;; file (`typst-main-file'), and display equations keep their number.
+;; file (see `typst-live-preview-main-file-function'), and display
+;; equations keep their number.
 ;;
 ;; The command `typst-live-preview' toggles or generates previews at
 ;; point, in the region, in the current section or in the whole buffer.
@@ -67,11 +72,10 @@
 (require 'treesit)
 
 (declare-function project-root "project")
-(defvar typst-ts-compile-executable-location)
 
 (defgroup typst-live-preview nil
   "Inline previews of Typst math."
-  :group 'typst-ts
+  :group 'text
   :prefix "typst-live-preview-")
 
 
@@ -93,12 +97,17 @@ The foreground always follows the face around the fragment, since
 SVGs are rendered with \"currentColor\"."
   :type 'plist)
 
-(defcustom typst-live-preview-executable
-  (if (boundp 'typst-ts-compile-executable-location)
-      typst-ts-compile-executable-location
-    "typst")
+(defcustom typst-live-preview-executable "typst"
   "The Typst executable."
   :type 'string)
+
+(defcustom typst-live-preview-edit-major-mode nil
+  "Major mode of the buffers of `typst-live-preview-edit'.
+nil means the mode `auto-mode-alist' gives \".typ\" files, or
+`fundamental-mode' if there is none.  Without a Typst parser of
+the mode's own, the buffer gets one."
+  :type '(choice (const :tag "The mode of .typ files" nil)
+                 function))
 
 (defcustom typst-live-preview-typst-args nil
   "Extra arguments passed to both `typst compile' and `typst eval'.
@@ -287,9 +296,6 @@ Images produced for such requests go to the live cache.")
 
 (defvar typst-live-preview-mode)
 (defvar typst-live-preview--live-generator)
-(defvar typst-main-file)
-(declare-function typst-ts-mode "typst-ts-mode")
-(declare-function typst-ts-compile-get-target-file "typst-ts-compile")
 
 (defvar typst-live-preview--table nil
   "Hash table mapping fragment keys to (PATH . INFO).")
@@ -315,8 +321,8 @@ Images produced for such requests go to the live cache.")
 ;; with "#".  A front end can add fragments that are not single nodes,
 ;; such as whole blocks of Typst, through the fragment functions.
 ;;
-;; The defaults are the front end for `typst-ts-mode' buffers, where
-;; a Typst parser covers the whole buffer.
+;; The defaults are the front end for buffers where a Typst parser
+;; covers the whole buffer, such as those of `typst-ts-mode'.
 
 (defvar-local typst-live-preview-parser-function
     #'typst-live-preview-default-parser
@@ -324,6 +330,13 @@ Images produced for such requests go to the live cache.")
 It is called with no arguments, often, so it should be cheap.  A
 front end whose parser covers parts of the buffer should bring the
 parser's ranges up to date before returning it.")
+
+(defvar-local typst-live-preview-main-file-function nil
+  "Function returning the main Typst file of the current buffer, or nil.
+The main file is the one the buffer's file is compiled as part of;
+its statements join the preamble, and its directory is the default
+root.  nil means the buffer is its own main file.  In
+`typst-ts-mode' buffers, `typst-ts-compile-get-target-file' fits.")
 
 (defvar-local typst-live-preview-fragments-function
     #'typst-live-preview-default-fragments
@@ -530,10 +543,10 @@ display equations before the fragment in it.")
 
 (defun typst-live-preview--main-file ()
   "Return the main Typst file of the current buffer, if it is another file.
-This is `typst-main-file', as resolved by `typst-ts-mode'."
+See `typst-live-preview-main-file-function'."
   (when-let* ((file buffer-file-name)
-              ((fboundp 'typst-ts-compile-get-target-file))
-              (main (typst-ts-compile-get-target-file))
+              (typst-live-preview-main-file-function)
+              (main (funcall typst-live-preview-main-file-function))
               ((not (file-equal-p main file)))
               ((file-readable-p main)))
     (expand-file-name main)))
@@ -542,7 +555,7 @@ This is `typst-main-file', as resolved by `typst-ts-mode'."
 ;;;; Preamble
 ;;
 ;; The preamble is made of the markup-level import, let, set and show
-;; statements of the main file (see `typst-main-file') and of the
+;; statements of the main file (see `typst-live-preview-main-file-function') and of the
 ;; buffer.  Relative import paths are rewritten relative to the
 ;; project root ("/dir/file.typ"), so they resolve wherever the batch
 ;; file is.
@@ -619,7 +632,7 @@ the fragments come from."
 (defun typst-live-preview-default-preamble ()
   "Return the preamble of a Typst buffer and its main file.
 That is the preamble statements of the main file (see
-`typst-main-file') and of the buffer, followed by
+`typst-live-preview-main-file-function') and of the buffer, followed by
 `typst-live-preview-preamble'."
   (let ((root (typst-live-preview--root))
         (dir (and buffer-file-name (file-name-directory buffer-file-name)))
@@ -1058,9 +1071,10 @@ Return the new (PATH . INFO), or nil if KEY was not in the live cache."
 (defun typst-live-preview-default-root ()
   "Return the Typst root for the current buffer.
 This is the project root if there is a project.  Otherwise it is
-the directory of the main file (see `typst-main-file') if that
-contains the buffer's file, and else the directory of the buffer's
-file.  Return nil for buffers without a local file."
+the directory of the main file (see
+`typst-live-preview-main-file-function') if that contains the
+buffer's file, and else the directory of the buffer's file.
+Return nil for buffers without a local file."
   (when-let* ((file (buffer-file-name))
               ((not (file-remote-p file)))
               (dir (file-name-directory file)))
@@ -2359,8 +2373,9 @@ point, else the whole buffer.  With CLEAR-ALL (interactively
 ;;;; Fragment edit buffers
 ;;
 ;; `typst-live-preview-edit' is the counterpart of `org-edit-special'
-;; for a fragment: it copies the fragment into a buffer of its own in
-;; `typst-ts-mode', where the fragment stays open with a live preview
+;; for a fragment: it copies the fragment into a buffer of its own (see
+;; `typst-live-preview-edit-major-mode'), where the fragment stays open
+;; with a live preview
 ;; that uses the preamble, root and equation numbering of the source
 ;; buffer.  Committing writes the text back and previews it there.
 
@@ -2385,6 +2400,16 @@ point, else the whole buffer.  With CLEAR-ALL (interactively
            "Edit fragment: \\<typst-live-preview-edit-mode-map>\\[typst-live-preview-edit-commit] to commit, \\[typst-live-preview-edit-abort] to abort"))))
 
 ;;;###autoload
+(defun typst-live-preview--edit-major-mode ()
+  "Turn on the major mode of edit buffers, with a Typst parser.
+See `typst-live-preview-edit-major-mode'."
+  (let ((mode (or typst-live-preview-edit-major-mode
+                  (assoc-default "x.typ" auto-mode-alist #'string-match))))
+    (when (consp mode) (setq mode (car mode)))
+    (funcall (if (functionp mode) mode #'fundamental-mode)))
+  (unless (treesit-parser-list nil 'typst)
+    (treesit-parser-create 'typst)))
+
 (defun typst-live-preview-edit ()
   "Edit the fragment at point in a separate buffer, with a live preview.
 In that buffer, \\<typst-live-preview-edit-mode-map>\\[typst-live-preview-edit-commit] writes the fragment back and \\[typst-live-preview-edit-abort] discards
@@ -2413,7 +2438,7 @@ the changes."
       ;; Mode hooks may enable `typst-live-preview-mode'; previews are
       ;; requested below, once the context is known.
       (let ((typst-live-preview-on-start nil))
-        (typst-ts-mode)
+        (typst-live-preview--edit-major-mode)
         (setq typst-live-preview--context
               (list :buffer source :equation-base base))
         (unless typst-live-preview-mode
